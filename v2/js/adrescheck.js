@@ -1,8 +1,8 @@
-// Adrescheck v0.4: haalt feiten over een adres op en legt een plan langs de landelijke regels.
+// Adrescheck v0.4.1: haalt feiten over een adres op en legt een plan langs de landelijke regels.
 // Alleen openbare bronnen (PDOK), geen sleutel nodig. Regel nummer 1: liever 'nog uitzoeken' dan onterecht groen.
 (() => {
 const MV = window.MV = window.MV || {};
-MV.checkVersie = '0.4';
+MV.checkVersie = '0.4.1';
 const RD = 'http://www.opengis.net/def/crs/EPSG/0/28992', RDq = encodeURIComponent(RD);
 const API = 'https://api.pdok.nl/', BAG = API + 'kadaster/bag/ogc/v2/collections/', BRK = API + 'kadaster/brk-kadastrale-kaart/ogc/v1/collections/perceel/items';
 const RCE = API + 'rce/beschermde-gebieden-cultuurhistorie/ogc/v1/collections/', RP = 'https://service.pdok.nl/kadaster/ruimtelijke-plannen/wms/v1_0?';
@@ -99,15 +99,15 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
   const geldig = (f) => f.properties.historisch !== '1' && !/ontwerp|voorontwerp|concept/i.test(f.properties.planstatus || '') && !/vernietigd|niet in werking|ingetrokken/i.test(f.properties.dossierstatus || '');
   const pts = []; for (let dx = -18; dx <= 18; dx += 6) for (let dy = -18; dy <= 18; dy += 6) pts.push([X + dx, Y + dy]);
   for (let k = 0; k < 8; k++) pts.push([X + 28 * Math.cos(k * Math.PI / 4), Y + 28 * Math.sin(k * Math.PI / 4)]);
-  const kaartvl = new Map();
+  const kaartvl = new Map(); let planUit = false; // valt de eerste ronde helemaal uit, dan niet minutenlang blijven proberen
   await bron('Omgevingsplan (kaart)', 'Ruimtelijke plannen, Kadaster', async () => {
     let mis = 0;
-    for (let i = 0; i < pts.length; i += 14) (await Promise.all(pts.slice(i, i + 14).map((p) => vraagPlan(p[0], p[1], LAGEN).catch(() => { mis++; return []; })))).flat().forEach((f) => { if (geldig(f)) kaartvl.set(f.id, f); });
+    for (let i = 0; i < pts.length && !planUit; i += 14) { (await Promise.all(pts.slice(i, i + 14).map((p) => vraagPlan(p[0], p[1], LAGEN).catch(() => { mis++; return []; })))).flat().forEach((f) => { if (geldig(f)) kaartvl.set(f.id, f); }); planUit = mis === i + 14; }
     if (mis) throw new Error(mis + ' van ' + pts.length + ' metingen mislukt');
   });
-  const plannen = (await bron('Plannen op dit adres', 'Ruimtelijke plannen, Kadaster', () => vraagPlan(X, Y, 'bestemmingsplangebied')) || []).filter(geldig);
+  const plannen = (await bron('Plannen op dit adres', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagPlan(X, Y, 'bestemmingsplangebied'); }) || []).filter(geldig);
   // waar geen bestemmingsplan op de kaart staat, geldt vaak een beheersverordening of een ouder plan
-  const overig = (await bron('Andere plannen', 'Ruimtelijke plannen, Kadaster', () => vraagPlan(X, Y, 'besluitgebied_x,besluitvlak_x,plangebied_pcp')) || []).filter(geldig);
+  const overig = (await bron('Andere plannen', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagPlan(X, Y, 'besluitgebied_x,besluitvlak_x,plangebied_pcp'); }) || []).filter(geldig);
   const alle = [...kaartvl.values()], laag = (f) => f.id.split('.')[0], P = (f) => f.properties;
   const op = (p, l) => alle.filter((f) => laag(f).startsWith(l) && bevat(f.geometry, p));
   const jong = (a, b) => (P(b).datum || '').localeCompare(P(a).datum || '');
@@ -218,7 +218,7 @@ const nl = (v) => String(v).replace('.', ',');
 MV.soort = (plan) => ({ 'Uitbouw': 'uitbouw', 'Dakkapel': 'dakkapel', 'Opbouw': 'opbouw', 'Kozijnen of gevel': 'gevel', 'Schuur of tuinhuis': 'schuur' }[plan] || 'anders');
 MV.beoordeel = (F, V) => {
   const R = [], regel = (stand, titel, artikel, tekst) => R.push({ stand, titel, artikel, tekst }), soort = MV.soort(V.plan), plek = V.plek || 'weet', BS = 'Bruidsschat omgevingsplan, ';
-  const mis = F.bronnen.filter((b) => !b.ok);
+  const mis = F.bronnen.filter((b) => !b.ok), geenPlan = mis.some((b) => /plan/i.test(b.wat)) ? 'De plankaart gaf nu geen antwoord. Probeer het later nog een keer, of laat ons het opzoeken.' : 'Het plan voor dit adres staat niet in het landelijke register. We vragen het na bij de gemeente.';
   regel(mis.length ? 'let' : 'ok', 'Alle bronnen bereikt', '', mis.length ? 'Niet gelukt: ' + mis.map((b) => b.wat.toLowerCase()).join(', ') + '.' : F.bronnen.length + ' bronnen gaven antwoord.');
   const plaats = /plaats/.test(F.soort); if (plaats) regel('nee', 'Het is een woning', '', F.soort === 'ligplaats' ? 'Dit adres is een ligplaats. Voor een woonboot gelden andere regels dan voor een huis: het omgevingsplan, de regels voor ligplaatsen en vaak ook die van de waterbeheerder. Dat zoeken we voor je uit.' : 'Dit adres is een standplaats. De vrijstellingen voor een huis gelden hier niet. We zoeken uit wat wel geldt.');
   if (!plaats && (F.opm.includes('adrespunt') || !F.gebouw)) regel('let', 'Gebouw gevonden', '', F.gebouw ? 'Het adrespunt ligt niet in het gebouw. Kijk na of het juiste gebouw is gekozen.' : 'Er staat geen gebouw op de plek van dit adres.');
@@ -245,7 +245,7 @@ MV.beoordeel = (F, V) => {
     const M = F.maten || {}, speling = M.achter != null && d ? r1(M.achter - d) : null, achterVrij = o.achter === false || (o.achter && soort === 'uitbouw' && speling > 1);
     const naast = [o.links && M.links, o.rechts && M.rechts].filter((x) => x !== false && x != null), zijVrij = o.zij === false || (o.zij && soort === 'uitbouw' && o.links != null && o.rechts != null && naast.length > 0 && naast.every((x) => x > 1));
     if (plek !== 'voor') regel(zijVrij && achterVrij ? 'ok' : 'let', 'Meer dan 1 meter van openbaar gebied', BS + 'art. 22.27 onder a', !zijVrij && o.zij ? 'Naast het perceel ligt openbaar gebied, zoals bij een hoekwoning. ' + (soort === 'uitbouw' && naast.length ? `Er zit ca. ${nl(Math.min(...naast))} meter tussen de woning en de grens. Precies nameten.` : 'Houd rekening met de afstand.') : zijVrij && achterVrij && (o.zij || o.achter) ? `Er ligt openbaar gebied ${o.zij && o.achter ? 'naast en achter' : o.zij ? 'naast' : 'achter'} het perceel. Recht achter de woning blijft er ca. ${nl(Math.min(...naast, ...(o.achter ? [speling] : [])))} meter tussen.` : o.achter ? 'Achter het perceel ligt openbaar gebied. Houd rekening met de afstand.' : o.zij === false && o.achter === false ? 'Naast en achter het perceel ligt geen weg of openbaar groen.' : 'Niet af te lezen uit de kaarten.');
-    if (!F.plan?.kaart) regel('let', 'Bestemming achter de woning', 'Omgevingsplan', F.plan ? `Hier geldt ${F.plan.soort === 'beheersverordening' ? 'de beheersverordening' : 'een ouder plan'}: ${F.plan.naam}. Daar hoort geen kaart bij die we automatisch kunnen lezen. We lezen de regels met de hand na.` : 'Het plan voor dit adres staat niet in het landelijke register. We vragen het na bij de gemeente.');
+    if (!F.plan?.kaart) regel('let', 'Bestemming achter de woning', 'Omgevingsplan', F.plan ? `Hier geldt ${F.plan.soort === 'beheersverordening' ? 'de beheersverordening' : 'een ouder plan'}: ${F.plan.naam}. Daar hoort geen kaart bij die we automatisch kunnen lezen. We lezen de regels met de hand na.` : geenPlan);
     else {
       const strook = F.zones.filter((z) => z.van < Math.max(d, 0.5)), vreemd = strook.filter((z) => !/^wonen|^woongebied|^erf/i.test(z.bestemming));
       if (!strook.length) regel('let', 'Bestemming achter de woning', 'Omgevingsplan', 'Direct achter de gevel ligt volgens de kaart geen eigen grond.');

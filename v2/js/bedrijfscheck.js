@@ -15,10 +15,10 @@ B.ZAKEN = [
   Z('afhaal', 'Afhalen of bezorgen', 'een afhaalzaak', 50, ['winkel', 'industrie', 'bijeenkomst'], 'winkel- of industriefunctie', ['horeca'], ['centrum', 'gemengd', 'winkel', 'bedrijf'], ['keuken', ...VERB], 10, 100),
   Z('winkel', 'Winkel', 'een winkel', 50, ['winkel'], 'winkelfunctie', ['winkel'], ['centrum', 'gemengd'], VERB, 20, 300),
   Z('praktijk', 'Praktijk of salon', 'een praktijk of salon', 50, ['gezondheidszorg', 'winkel', 'kantoor'], 'gezondheidszorg- of winkelfunctie', ['dienst'], ['centrum', 'gemengd', 'maatschappelijk', 'kantoor', 'wonen'], VERB, 10, 100),
-  Z('kantoor', 'Kantoor of studio', 'een kantoor', 150, ['kantoor'], 'kantoorfunctie', ['kantoor'], ['centrum', 'gemengd', 'dienst', 'bedrijf'], VERB, 20, 300),
+  Z('kantoor', 'Kantoor of studio', 'een kantoor', 150, ['kantoor'], 'kantoorfunctie', ['kantoor'], ['centrum', 'gemengd', 'dienst', 'bedrijf', 'wonen'], VERB, 20, 300),
   Z('sport', 'Sport, sauna of dans', 'een sportzaak of sauna', 50, ['sport'], 'sportfunctie', ['sport'], ['centrum', 'gemengd', 'recreatie', 'cultuur', 'maatschappelijk', 'bedrijf'], ['alcohol', 'muziek', ...VERB], 40, 300),
   Z('zaal', 'Zaal, club of theater', 'een zaal of club', 50, ['bijeenkomst'], 'bijeenkomstfunctie', ['cultuur'], ['centrum', 'gemengd', 'horeca', 'recreatie', 'maatschappelijk'], ['keuken', 'alcohol', 'muziek', 'terras', ...VERB], 150, 300),
-  Z('hotel', 'Hotel of B&B', 'een hotel of B&B', 10, ['logies'], 'logiesfunctie', [], ['horeca', 'centrum', 'gemengd', 'recreatie', 'wonen'], ['keuken', 'alcohol', 'terras', ...VERB], 12, 100),
+  Z('hotel', 'Hotel of B&B', 'een hotel of B&B', 10, ['logies'], 'logiesfunctie', [], ['horeca', 'centrum', 'gemengd', 'recreatie', 'wonen', 'agrarisch'], ['keuken', 'alcohol', 'terras', ...VERB], 12, 100),
   Z('opvang', 'Kinderopvang', 'kinderopvang', 10, ['bijeenkomst'], 'bijeenkomstfunctie voor kinderopvang', ['maatschappelijk'], ['centrum', 'gemengd', 'dienst'], VERB, 25, 100),
   Z('werkplaats', 'Werkplaats of opslag', 'een werkplaats of opslag', 150, ['industrie'], 'industriefunctie', ['bedrijf'], ['gemengd'], VERB, 10, 300),
   Z('woningen', 'Woningen in een pand', 'wonen', null, ['woon'], 'woonfunctie', ['wonen'], ['centrum', 'gemengd'], VERB, 4, 40)
@@ -42,17 +42,20 @@ const ZONE = /zone\b|^luchtvaart|^vrijwaring|bouwaanduiding|reconstructie|^milie
 B.gebruik = (F, z) => {
   if (!F) return { oordeel: 'geen' };
   const naam = F.bestemming?.naam || '', kaal = (a) => a.replace(/^[^-]*zone - /i, ''), weg = /uitgesloten|niet toegestaan|uitsluit|verbod/i, alle = (F.aanduidingen || []).filter((a) => typeof a === 'string'), uit = alle.find((a) => AAND[z.id].test(kaal(a)) && weg.test(a)), an = alle.filter((a) => !ZONE.test(a) && !weg.test(a) && AAND[z.id].test(a)), g = B.groep(naam);
-  if (!F.plan) return { oordeel: 'onbekend', tekst: 'Het plan voor dit adres staat niet in het landelijke register. We vragen het na bij de gemeente.' };
+  if (!F.plan) return { oordeel: 'onbekend', tekst: F.bronnen.some((b) => !b.ok && /plan/i.test(b.wat)) ? 'De plankaart gaf nu geen antwoord. Probeer het later nog een keer, of laat ons het opzoeken.' : 'Het plan voor dit adres staat niet in het landelijke register. We vragen het na bij de gemeente.' };
   if (!F.plan.kaart) return { oordeel: 'onbekend', tekst: `Hier geldt ${F.plan.naam}. Daar hoort geen kaart bij die we automatisch kunnen lezen. We lezen de regels met de hand na.` };
   if (!naam) return { oordeel: 'onbekend', tekst: 'We vonden geen bestemming op deze plek. We kijken met de hand na wat er geldt.' };
   const hier = `Op de kaart staat de bestemming ${naam}.`;
   if (uit) return { oordeel: 'anders', groep: g, tekst: `${hier} Daarbij staat: ${uit}. Voor ${z.een} is dan een uitzondering van de gemeente nodig.` };
   if (an.length) return { oordeel: 'aansluit', groep: g, tekst: `${hier} Met de aanduiding: ${an.slice(0, 2).join(', ')}. Dat sluit aan op je plan. De regels kunnen nog grenzen stellen aan de soort zaak, de oppervlakte of de openingstijden.` };
   if (z.hoort.includes(g)) return { oordeel: 'aansluit', groep: g, tekst: z.id === 'woningen' ? `${hier} Dat sluit aan op je plan. Het aantal woningen ligt vaak vast in de regels.` : `${hier} Dat sluit aan op je plan. De regels kunnen nog grenzen stellen aan de soort zaak, de oppervlakte of de openingstijden.` };
-  if (g === 'wonen' && z.kan.includes('wonen')) return { oordeel: 'kan', groep: g, tekst: `${hier} ${z.id === 'hotel' ? 'Een B&B in een woning kan soms' : 'Een praktijk aan huis kan soms'}, binnen de grenzen die in de regels staan.` };
+  if (g === 'wonen' && z.kan.includes('wonen')) return { oordeel: 'kan', groep: g, tekst: `${hier} ${{ hotel: 'Een B&B in een woning kan soms', kantoor: 'Een kantoor aan huis kan soms' }[z.id] || 'Een praktijk aan huis kan soms'}, binnen de grenzen die in de regels staan.` };
+  if (g === 'agrarisch' && z.id === 'hotel') return { oordeel: 'kan', groep: g, tekst: `${hier} Slapen op de boerderij kan soms naast het bedrijf, binnen de grenzen die in de regels staan.` };
   if (g === 'bedrijf' && z.id === 'afhaal') return { oordeel: 'kan', groep: g, tekst: `${hier} Een keuken die alleen bezorgt, telt daar soms als bedrijf. Afhalen telt vaak als horeca.` };
   if (!g || g === 'nuts' || z.kan.includes(g)) return { oordeel: 'kan', groep: g, tekst: `${hier} Daar kan van alles onder vallen. De regels van het plan zeggen of ${z.een} erbij hoort.` };
-  return { oordeel: 'anders', groep: g, tekst: `${hier} Daar hoort ${z.een} op het eerste gezicht niet bij. Dan is een uitzondering van de gemeente nodig.` };
+  // staat het pand al zo geregistreerd, dan kan het gebruik in de regels staan of onder overgangsrecht vallen
+  if (['winkel', 'kantoor', 'sport', 'hotel', 'werkplaats'].includes(z.id) && g !== 'agrarisch' && (F.gebruik || '').split(',').some((q) => q.startsWith(z.functie[0]))) return { oordeel: 'kan', groep: g, tekst: `${hier} Daar hoort ${z.een} op het eerste gezicht niet bij, maar het pand staat wel zo geregistreerd. We zoeken uit of dat gebruik mag blijven.` };
+  return { oordeel: 'anders', groep: g, tekst: `${hier} Daar hoort ${z.een} op het eerste gezicht niet bij. Dan is een uitzondering van de gemeente nodig, tenzij de regels toch ruimte geven.` };
 };
 
 // ---------- diensten ----------
@@ -95,7 +98,7 @@ B.beoordeel = (F, V0) => {
   const spoor = (id, stand, titel, tekst, bron, ...diensten) => S.push({ id, stand, titel, tekst, bron, diensten });
   if (F && F.bronnen.some((b) => !b.ok)) spoor('bronnen', 'zoek', 'Niet alle registers gaven antwoord', 'Niet gelukt: ' + F.bronnen.filter((b) => !b.ok).map((b) => b.wat.toLowerCase()).join(', ') + '. Dat zoeken we zelf op.', '');
   // 1 mag het hier
-  spoor('gebruik', G.oordeel === 'anders' ? 'reken' : 'zoek', { geen: 'Mag je zaak op die plek?', aansluit: 'De bestemming sluit aan', kan: 'Mag je zaak hier?', anders: 'Je hebt hier een uitzondering nodig', onbekend: 'Mag je zaak hier?' }[G.oordeel],
+  spoor('gebruik', G.oordeel === 'anders' ? 'reken' : 'zoek', { geen: 'Mag je zaak op die plek?', aansluit: 'De bestemming sluit aan', kan: 'Mag je zaak hier?', anders: 'Waarschijnlijk heb je een uitzondering nodig', onbekend: 'Mag je zaak hier?' }[G.oordeel],
     F ? G.tekst : 'Per adres staat in het omgevingsplan welke bedrijven er mogen. Dit is het eerste wat je wilt weten, nog voor je tekent.', 'Omgevingsplan', ...(F ? ['plantoets'] : ['locatie', 'plantoets']), ...(G.oordeel === 'anders' ? ['overleg', 'bopa', 'buurt', 'vergunning'] : ['kan', 'onbekend'].includes(G.oordeel) ? ['overleg'] : []));
   if (F && /plaats/.test(F.soort || '')) spoor('water', 'zoek', F.soort === 'ligplaats' ? 'Je zaak komt op het water' : 'Het is een standplaats', F.soort === 'ligplaats' ? 'Dan tellen ook de regels voor ligplaatsen en die van de waterbeheerder mee.' : 'Voor een standplaats gelden eigen regels van de gemeente.', 'Omgevingsplan en verordening', 'overleg');
   if (F?.voorbereiding?.length) spoor('voorbereiding', 'zoek', 'De gemeente werkt aan nieuwe regels', 'Hier geldt: ' + F.voorbereiding.join('; ') + '. Daarmee kan de gemeente plannen tijdelijk tegenhouden.', 'Voorbereidingsbesluit', 'overleg');
@@ -134,7 +137,7 @@ B.beoordeel = (F, V0) => {
 
   let nr = 0; S.forEach((s) => { s.nr = s.stand === 'ok' ? null : ++nr; }); // alleen wat aandacht vraagt krijgt een nummer in de tekening
   const D = B.stelDiensten(S);
-  const te = S.filter((s) => s.stand !== 'ok').length, kop = { geen: 'Zo ziet je route eruit', aansluit: 'De plek sluit aan op je plan', kan: 'Dit kan hier misschien', anders: 'Hier heb je een uitzondering nodig', onbekend: 'De regels voor deze plek zoeken we op' }[G.oordeel];
+  const te = S.filter((s) => s.stand !== 'ok').length, kop = { geen: 'Zo ziet je route eruit', aansluit: 'De plek sluit aan op je plan', kan: 'Dit kan hier misschien', anders: 'Hier heb je waarschijnlijk een uitzondering nodig', onbekend: 'De regels voor deze plek zoeken we op' }[G.oordeel];
   const tekst = { geen: 'Met een adres erbij wordt hij preciezer.', aansluit: 'Er zijn nog regels die grenzen kunnen stellen. Die lezen we na.', kan: 'De regels van het omgevingsplan geven de doorslag.', anders: 'Dat hoeft niet het einde te zijn. De gemeente kan meewerken als je plan goed onderbouwd is.', onbekend: 'Dat gaat met de hand. De rest van je route zie je al.' }[G.oordeel];
   return { V, gebruik: G, sporen: S, diensten: D, aantal: te, kop, tekst, kleur: G.oordeel === 'aansluit' ? 'groen' : 'oranje' };
 };
