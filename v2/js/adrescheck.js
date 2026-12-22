@@ -2,7 +2,7 @@
 // Alleen openbare bronnen (PDOK), geen sleutel nodig. Regel nummer 1: liever 'nog uitzoeken' dan onterecht groen.
 (() => {
 const MV = window.MV = window.MV || {};
-MV.checkVersie = '0.5';
+MV.checkVersie = '0.6';
 const RD = 'http://www.opengis.net/def/crs/EPSG/0/28992', RDq = encodeURIComponent(RD);
 const API = 'https://api.pdok.nl/', BAG = API + 'kadaster/bag/ogc/v2/collections/', BRK = API + 'kadaster/brk-kadastrale-kaart/ogc/v1/collections/perceel/items';
 const RCE = API + 'rce/beschermde-gebieden-cultuurhistorie/ogc/v1/collections/', RP = 'https://service.pdok.nl/kadaster/ruimtelijke-plannen/wms/v1_0?';
@@ -92,31 +92,31 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
   const ring = pand ? buiten(pand.geometry) : null;
   const bijgeb = pr && panden ? panden.filter((f) => f !== pand && !(f.properties.aantal_verblijfsobjecten > 0) && opPerceel(f)) : [];
 
-  // plankaart: op een raster van punten vragen welke vlakken er liggen
+  // plankaart: per punt vragen wat daar geldt. Als tekst: dat is per punt een paar kB. Met de vormen erbij was het op het platteland tot 200 MB per adres.
   onStap('Omgevingsplan lezen');
-  const LAGEN = 'enkelbestemming,dubbelbestemming,bouwvlak', HIER = 'maatvoering,gebiedsaanduiding,bouwaanduiding,functieaanduiding'; // zones kunnen megabytes groot zijn: alleen vragen op de plek zelf
-  const vraagPlan = async (x, y, layers) => (await haal(RP + new URLSearchParams({ service: 'WMS', version: '1.3.0', request: 'GetFeatureInfo', layers, query_layers: layers, styles: '', crs: 'EPSG:28992', bbox: `${x - 0.5},${y - 0.5},${x + 0.5},${y + 0.5}`, width: '3', height: '3', i: '1', j: '1', info_format: 'application/json', feature_count: '50' }))).features || [];
-  // zonder vormen, als tekst: grote plannen en zones zijn als kaart megabytes groot en dan geeft de dienst een foutmelding
-  const vraagHier = async (x, y, layers) => { const t = await haal(RP + new URLSearchParams({ service: 'WMS', version: '1.3.0', request: 'GetFeatureInfo', layers, query_layers: layers, styles: '', crs: 'EPSG:28992', bbox: `${x - 0.5},${y - 0.5},${x + 0.5},${y + 0.5}`, width: '3', height: '3', i: '1', j: '1', info_format: 'text/plain', feature_count: '50' }), true), uit = []; let laagnaam = '';
-    if (!/GetFeatureInfo|no results|^\s*$/i.test(t)) throw new Error('onleesbaar antwoord'); for (const r of t.split(/\r?\n/)) { let m; if ((m = /^\s*Layer '(.*)'/.exec(r))) laagnaam = m[1]; else if ((m = /^\s*Feature (\S+):/.exec(r))) uit.push({ id: laagnaam + '.' + m[1], hier: true, geometry: null, properties: {} }); else if (uit.length && (m = /^\s+(\w+) = '(.*)'\s*$/.exec(r))) uit.at(-1).properties[m[1]] = m[2]; } return uit; };
+  const LAGEN = 'enkelbestemming,dubbelbestemming,bouwvlak', HIER = LAGEN + ',maatvoering,gebiedsaanduiding,bouwaanduiding,functieaanduiding';
+  const info = ([x, y], layers, vorm) => RP + new URLSearchParams({ service: 'WMS', version: '1.3.0', request: 'GetFeatureInfo', layers, query_layers: layers, styles: '', crs: 'EPSG:28992', bbox: `${x - 0.5},${y - 0.5},${x + 0.5},${y + 0.5}`, width: '3', height: '3', i: '1', j: '1', info_format: vorm, feature_count: '100' });
+  const vraagHier = async (p, layers) => { const t = await haal(info(p, layers, 'text/plain'), true), uit = []; let laagnaam = '';
+    if (!/GetFeatureInfo|no results|^\s*$/i.test(t)) throw new Error('onleesbaar antwoord'); for (const r of t.split(/\r?\n/)) { let m; if ((m = /^\s*Layer '(.*)'/.exec(r))) laagnaam = m[1]; else if ((m = /^\s*Feature (\S+):/.exec(r))) uit.push({ id: laagnaam + '.' + m[1], geometry: null, properties: {} }); else if (uit.length && (m = /^\s+(\w+) = '(.*)'\s*$/.exec(r))) { uit.at(-1).properties[m[1]] = m[2]; if (m[1] === 'fuuid') uit.at(-1).id = m[2]; } } return uit; };
   const geldig = (f) => f.properties.historisch !== '1' && !/ontwerp|voorontwerp|concept/i.test(f.properties.planstatus || '') && !/vernietigd|niet in werking|ingetrokken/i.test(f.properties.dossierstatus || '');
   const pts = []; for (let dx = -18; dx <= 18; dx += 6) for (let dy = -18; dy <= 18; dy += 6) pts.push([X + dx, Y + dy]);
   for (let k = 0; k < 8; k++) pts.push([X + 28 * Math.cos(k * Math.PI / 4), Y + 28 * Math.sin(k * Math.PI / 4)]);
-  const kaartvl = new Map(); let planUit = false; // valt de eerste ronde helemaal uit, dan niet minutenlang blijven proberen
+  const gemeten = new Map(), sl = (p) => p[0].toFixed(2) + ' ' + p[1].toFixed(2); let mis = 0, raak = 0, planUit = false; // valt de eerste ronde helemaal uit, dan niet minutenlang blijven proberen
+  const meet = async (punten, layers = LAGEN, bak = gemeten) => { const rij = punten.filter((p) => !bak.has(sl(p))); await Promise.all(Array.from({ length: 12 }, async () => { while (rij.length && !planUit) { const p = rij.shift(); try { bak.set(sl(p), (await vraagHier(p, layers)).filter(geldig)); raak++; } catch (e) { mis++; if (!raak && mis >= 12) planUit = true; } } })); };
+  const laag = (f) => f.id.split('.')[0], P = (f) => f.properties, op = (p, l) => (gemeten.get(sl(p)) || []).filter((f) => laag(f).startsWith(l)), jong = (a, b) => (P(b).datum || '').localeCompare(P(a).datum || '');
+  const vlakVorm = new Map(); let vlakBekend = false, hoofd = null, planId = null; // van bouwvlakken is de vorm wel nodig, elk vlak een keer
   await bron('Omgevingsplan (kaart)', 'Ruimtelijke plannen, Kadaster', async () => {
-    let mis = 0; const vragen = [() => vraagHier(C[0], C[1], HIER), ...pts.map((p) => () => vraagPlan(p[0], p[1], LAGEN))];
-    for (let i = 0; i < vragen.length && !planUit; i += 14) { (await Promise.all(vragen.slice(i, i + 14).map((vraag) => vraag().catch(() => { mis++; return []; })))).flat().forEach((f) => { if (geldig(f)) kaartvl.set(f.id, f); }); planUit = mis === i + 14; }
-    if (mis) throw new Error(mis + ' van ' + vragen.length + ' metingen mislukt');
+    const raster = new Map(); await Promise.all([meet([C], HIER), meet(pts, 'bouwvlak', raster)]);
+    hoofd = op(C, 'enkelbestemming').sort(jong)[0] || null; planId = hoofd ? P(hoofd).plangebied : null;
+    const open = new Set(), eigen = (fs) => fs.filter((f) => P(f).plangebied === planId).map((f) => f.id); for (const fs of raster.values()) eigen(fs).forEach((id) => open.add(id)); vlakBekend = !!hoofd && open.size > 0;
+    while (vlakBekend && open.size) { const [plek, n] = pts.map((p) => [p, eigen(raster.get(sl(p)) || []).filter((id) => open.has(id)).length]).sort((a, b) => b[1] - a[1])[0]; if (!n) break; eigen(raster.get(sl(plek))).forEach((id) => open.delete(id)); try { for (const f of (await haal(info(plek, 'bouwvlak', 'application/json'))).features || []) if (P(f).plangebied === planId) vlakVorm.set(f.id, f); } catch (e) { mis++; } }
+    if (mis) throw new Error(mis + ' metingen mislukt');
   });
-  const plannen = (await bron('Plannen op dit adres', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagHier(X, Y, 'bestemmingsplangebied'); }) || []).filter(geldig);
+  const plannen = (await bron('Plannen op dit adres', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagHier(punt, 'bestemmingsplangebied'); }) || []).filter(geldig);
   // waar geen bestemmingsplan op de kaart staat, geldt vaak een beheersverordening of een ouder plan
-  const overig = (await bron('Andere plannen', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagHier(X, Y, 'besluitgebied_x,besluitvlak_x,plangebied_pcp'); }) || []).filter(geldig);
-  const alle = [...kaartvl.values()], laag = (f) => f.id.split('.')[0], P = (f) => f.properties;
-  const op = (p, l) => alle.filter((f) => laag(f).startsWith(l) && bevat(f.geometry, p));
-  const jong = (a, b) => (P(b).datum || '').localeCompare(P(a).datum || '');
-  const hoofd = op(C, 'enkelbestemming').sort(jong)[0] || null, planId = hoofd ? P(hoofd).plangebied : null;
+  const overig = (await bron('Andere plannen', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagHier(punt, 'besluitgebied_x,besluitvlak_x,plangebied_pcp'); }) || []).filter(geldig);
   const bestemmingOp = (p) => { const e = op(p, 'enkelbestemming'); return e.find((f) => P(f).plangebied === planId) || e.sort(jong)[0] || null; };
-  const inBouwvlak = (p) => op(p, 'bouwvlak').some((f) => P(f).plangebied === planId);
+  const inBouwvlak = (p) => [...vlakVorm.values()].some((f) => bevat(f.geometry, p));
   if (!hoofd) opm.push('geenplankaart');
   const soort = (re, l) => overig.filter((f) => laag(f).startsWith(l) && re.test(P(f).typeplan || '')), bijzaak = /paraplu|facet|parkeer|parkeren|archeolog|woonvorm|splits|kamer|standplaats|bodem|geur|datacenter|darkstore|herziening bouwverordening/i;
   const beheer = soort(/beheersverordening/i, 'besluitgebied').sort(jong).sort((a, b) => bijzaak.test(P(a).naam) - bijzaak.test(P(b).naam)), ouder = soort(/bestemmingsplan/i, 'plangebied').sort((a, b) => bijzaak.test(P(a).naam) - bijzaak.test(P(b).naam));
@@ -132,7 +132,8 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
     const a = lijn[i - 1], ab = min(lijn[i], a), t = Math.max(0, Math.min(1, dot(min(C, a), ab) / (dot(ab, ab) || 1))), q = plus(a, ab, t), d = Math.hypot(...min(q, C)); if (d < best) { best = d; voor = eenheid(min(q, C)); }
   }
   const opNaam = !!voor;
-  if (!voor) for (const f of alle) if (laag(f) === 'enkelbestemming' && /^verkeer/i.test(P(f).naam)) for (const p of pts) if (bevat(f.geometry, p)) { const d = Math.hypot(p[0] - X, p[1] - Y); if (d < best) { best = d; voor = eenheid(min(p, C)); } }
+  if (!voor && hoofd) await meet(pts);
+  if (!voor) for (const p of pts) if (op(p, 'enkelbestemming').some((f) => /^verkeer/i.test(P(f).naam))) { const d = Math.hypot(p[0] - X, p[1] - Y); if (d < best) { best = d; voor = eenheid(min(p, C)); } }
   const straatZeker = opNaam; if (!voor) { voor = [0, -1]; opm.push('straat'); }
   if (ring) { // draai mee met de gevels
     let sx = 0, sy = 0; for (let i = 1; i < ring.length; i++) { const e = min(ring[i], ring[i - 1]), L = Math.hypot(...e), h = Math.atan2(e[1], e[0]) * 4; sx += L * Math.cos(h); sy += L * Math.sin(h); }
@@ -152,8 +153,9 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
 
   // strook achter het gebouw, per halve meter
   const zones = []; let vlakDoor = 0;
-  if (hoofd) for (let t = 0.25; t <= 30; t += 0.5) {
-    const p = plus(O, A, gevel + t); if (pr && !binnen(p)) break;
+  const strook = []; if (hoofd) for (let t = 0.25; t <= 30; t += 0.5) { const p = plus(O, A, gevel + t); if (pr && !binnen(p)) break; strook.push([t, p]); }
+  await meet(strook.map((s) => s[1]));
+  for (const [t, p] of strook) {
     const e = bestemmingOp(p), d = [...new Set(op(p, 'dubbelbestemming').map((f) => P(f).naam))].join(' + '), b = e ? P(e).naam : 'onbekend', z = zones.at(-1);
     if (inBouwvlak(p)) vlakDoor = r1(t + 0.25);
     if (z && z.bestemming === b && z.dubbel === d) z.tot = r1(t + 0.25); else zones.push({ bestemming: b, dubbel: d, van: r1(t - 0.25), tot: r1(t + 0.25) });
@@ -164,8 +166,12 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
     const isOpen = (p) => { if (wegvlak?.some((f) => bevat(f.geometry, p))) return true; const e = bestemmingOp(p); return e ? /^(verkeer|groen|openbaar)/i.test(P(e).naam) : null; };
     const kant = (richting, starts) => { let uit = false; for (const s of starts) { const t = tot(s, richting); if (t == null) continue; for (const m of [0.7, 2]) { const o = isOpen(plus(s, richting, t + m)); if (o) return true; if (o === null) uit = null; } } return uit; };
     const starts = [2, 4, 6].map((m) => plus(O, A, gevel + m)).filter(binnen);
+    const opWeg = (p) => wegvlak?.some((f) => bevat(f.geometry, p));
+    if (hoofd) await meet([[[-L[0], -L[1]], starts], [L, starts], [A, starts.slice(0, 1)]].flatMap(([r, ss]) => ss.flatMap((s) => { const t = tot(s, r); return t == null ? [] : [0.7, 2].map((m) => plus(s, r, t + m)); })).filter((p) => !opWeg(p)));
     if (starts.length) { const l = kant([-L[0], -L[1]], starts), r = kant(L, starts); openbaar.links = l; openbaar.rechts = r; openbaar.zij = l || r ? true : l === null || r === null ? null : false; openbaar.achter = kant(A, [starts[0]]); }
   }
+
+  { const b = bronnen.find((q) => q.wat === 'Omgevingsplan (kaart)'); if (mis && b.ok) { b.ok = false; b.fout = mis + ' metingen mislukt'; } }
 
   // oppervlaktes
   const c0 = dot(C, A) + front + 1;
@@ -179,7 +185,6 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
   }
   const maxBij = gebied == null ? null : r1(MV.staffel(gebied));
   let nIn = 0, n = 0; if (ring && hoofd) for (let t = front; t <= achter; t += 0.5) for (let s = li; s <= re; s += 0.5) { const p = plus(plus(C, A, t), L, s); if (bevat(pand.geometry, p)) { n++; if (inBouwvlak(p)) nIn++; } }
-  const vlakBekend = alle.some((f) => laag(f) === 'bouwvlak' && P(f).plangebied === planId);
 
   // rijksmonument en beschermd gezicht
   onStap('Monumenten zoeken');
@@ -191,7 +196,7 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
   const gez = await bron('Beschermd gezicht', 'Rijksdienst voor het Cultureel Erfgoed', async () => ((await haal(`${RCE}rce_inspire_polygons/items?f=json&limit=100&${vak(rond(1))}`)).features || []).filter((f) => bevat(f.geometry, punt)));
   const gezicht = gez && gez.find(isErf(/gezicht/)), complex = gez && gez.filter(isErf(/rijksmonument/));
 
-  const uniek = (a) => [...new Set(a)], hier = alle.filter((f) => f.hier || bevat(f.geometry, C));
+  const uniek = (a) => [...new Set(a)], hier = op(C, '');
   const namen = (re) => uniek(hier.filter((f) => re.test(laag(f))).map((f) => P(f).naam));
   const planVan = (id) => plannen.find((f) => P(f).identificatie === id), eersteHtml = (s) => (s || '').split(',').map((u) => u.trim()).find((u) => /^https:/.test(u) && /r_.*\.html|Index|b_/i.test(u)) || (s || '').split(',')[0] || '';
   const F = {
@@ -211,7 +216,7 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
   // kaart: meters vanaf de linkerbovenhoek
   const kaartOm = (r) => r.map(([x, y]) => [r1(x - zicht[0]), r1(zicht[3] - y)]), inBeeld = (fs) => (fs || []).flatMap((f) => vlakken(f.geometry).map((v) => inKader(v[0], zicht))).filter((r) => r.length > 3).map(kaartOm);
   F.kaart = pr || ring ? { b: r1(zicht[2] - zicht[0]), h: r1(zicht[3] - zicht[1]), percelen: inBeeld(percelen?.filter((f) => f !== perceel)), eigen: pr ? kaartOm(pr) : null, panden: inBeeld(panden?.filter((f) => f !== pand && !bijgeb.includes(f))), bij: inBeeld(bijgeb), pand: ring ? kaartOm(ring) : null,
-    gebied: gebiedRing?.length ? kaartOm(gebiedRing) : null, bouwvlak: inBeeld(alle.filter((f) => laag(f) === 'bouwvlak' && P(f).plangebied === planId)), noord: true, as: { o: kaartOm([plus(O, A, gevel)])[0], a: [r1(A[0] * 1000) / 1000, r1(-A[1] * 1000) / 1000], l: [r1(L[0] * 1000) / 1000, r1(-L[1] * 1000) / 1000], half: r1((re - li) / 2) } } : null;
+    gebied: gebiedRing?.length ? kaartOm(gebiedRing) : null, bouwvlak: inBeeld([...vlakVorm.values()]), noord: true, as: { o: kaartOm([plus(O, A, gevel)])[0], a: [r1(A[0] * 1000) / 1000, r1(-A[1] * 1000) / 1000], l: [r1(L[0] * 1000) / 1000, r1(-L[1] * 1000) / 1000], half: r1((re - li) / 2) } } : null;
   return { feiten: F, uitkomst: MV.beoordeel(F, vraag), vraag };
 };
 
