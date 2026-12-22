@@ -3,10 +3,10 @@
 (() => {
 const I = window.MV_INSTELLINGEN;
 const opTijd = (p, ms) => Promise.race([p, new Promise((_, nee) => setTimeout(() => nee(new Error('te laat')), ms))]);
-MV.onderwerp = (formulier, v) => `Nieuwe aanvraag ${v.nummer}: ${formulier === 'adresrapport' ? 'Adresrapport ' : ''}${v.plan || 'plan'}${v.adres ? ', ' + v.adres : ''}`.replace(/[\r\n]+/g, ' ').slice(0, 180);
+MV.onderwerp = (formulier, v) => `Nieuwe aanvraag ${v.nummer}: ${{ adresrapport: 'Adresrapport ', routekaart: 'Routekaart ' }[formulier] || ''}${v.plan || 'plan'}${v.adres ? ', ' + v.adres : ''}`.replace(/[\r\n]+/g, ' ').slice(0, 180);
 MV.mailtekst = (v, pakket) => Object.entries(v).filter(([k, x]) => x && k !== 'website').map(([k, x]) => k[0].toUpperCase() + k.slice(1) + ': ' + String(x).replace(/\s*[\r\n]+\s*/g, ' / ')).join('\n') + (pakket ? '\n\nGegevens voor het kantoor (niet aanpassen):\n' + pakket : '');
 MV.stuur = async (formulier, velden, check = null) => {
-  const pakket = MV.pak({ ...(check ? { feiten: check.feiten, vraag: check.vraag } : {}), velden: { formulier, ...velden } });
+  const pakket = MV.pak({ ...(check ? { feiten: check.feiten, vraag: check.vraag, soort: check.soort } : {}), velden: { formulier, ...velden } });
   const gegevens = { ...velden, verzonden: new Date().toISOString() }, subject = MV.onderwerp(formulier, velden);
   MV.bewaar('laatste', { formulier, ...velden });
   try {

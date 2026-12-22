@@ -12,6 +12,12 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #2f94
 .m-schuif::-moz-range-thumb{width:40px;height:40px;border-radius:50%;background:#fff;border:3px solid #1f212e}
 @container (max-width:700px){.m-breed{display:none!important}}
 @media (prefers-reduced-motion:reduce){.m-laag{transition:none}}
+.bc-zaken{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(168px,46%),1fr));gap:8px;clear:both}
+.bc-opties{display:grid;grid-template-columns:1fr 1fr;gap:8px}.bc-tijd{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.bc-werk{display:grid;grid-template-columns:minmax(0,350px) minmax(0,1fr)}
+.bc-teken{border-left:1px solid #cfd5e0}.bc-vel{position:sticky;top:0;background:#ffffff}
+@media(max-width:920px){.bc-werk{display:block}.bc-teken{display:contents}.bc-vel{border-bottom:1px solid #cfd5e0;z-index:3}.bc-werk{display:flex;flex-direction:column}.bc-vel{order:-1}}
+@media(max-width:350px){.bc-zaken{grid-template-columns:1fr}}
 .k-root{container-type:inline-size}
 .k-menu{display:none}
 .k-menu summary::-webkit-details-marker{display:none}
