@@ -1,8 +1,8 @@
-// Adrescheck v0.3: haalt feiten over een adres op en legt een plan langs de landelijke regels.
+// Adrescheck v0.4: haalt feiten over een adres op en legt een plan langs de landelijke regels.
 // Alleen openbare bronnen (PDOK), geen sleutel nodig. Regel nummer 1: liever 'nog uitzoeken' dan onterecht groen.
 (() => {
 const MV = window.MV = window.MV || {};
-MV.checkVersie = '0.3';
+MV.checkVersie = '0.4';
 const RD = 'http://www.opengis.net/def/crs/EPSG/0/28992', RDq = encodeURIComponent(RD);
 const API = 'https://api.pdok.nl/', BAG = API + 'kadaster/bag/ogc/v2/collections/', BRK = API + 'kadaster/brk-kadastrale-kaart/ogc/v1/collections/perceel/items';
 const RCE = API + 'rce/beschermde-gebieden-cultuurhistorie/ogc/v1/collections/', RP = 'https://service.pdok.nl/kadaster/ruimtelijke-plannen/wms/v1_0?';
@@ -39,8 +39,9 @@ MV.staffel = (g) => g == null ? null : g <= 100 ? 0.5 * g : g <= 300 ? 50 + 0.2 
 const plat = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 MV.zoekAdres = async (postcode, nummer) => {
   const pc = postcode.replace(/\s/g, '').toUpperCase(), nr = /^\s*(\d+)\s*[- ]?\s*(.*?)\s*$/.exec(nummer) || [];
-  const r = await haal(`${API}bzk/locatieserver/search/v3_1/free?q=${encodeURIComponent(pc + ' ' + nr[1])}&fq=type:adres&fq=postcode:${pc}&fq=huisnummer:${nr[1]}&fl=*&rows=60`);
-  return kies((r.response?.docs || []).filter((d) => d.postcode === pc && String(d.huisnummer) === nr[1]), nr[2]);
+  const vind = (start) => haal(`${API}bzk/locatieserver/search/v3_1/free?q=${encodeURIComponent(pc + ' ' + nr[1])}&fq=type:adres&fq=postcode:${pc}&fq=huisnummer:${nr[1]}&fl=*&rows=100&start=${start}`), eerste = await vind(0), lijst = eerste.response?.docs || [];
+  for (let s = 100; s < Math.min(eerste.response?.numFound || 0, 600); s += 100) lijst.push(...((await vind(s)).response?.docs || [])); // grote flats
+  return kies(lijst.filter((d) => d.postcode === pc && String(d.huisnummer) === nr[1]), nr[2]);
 };
 // Soms staat hetzelfde adres er twee keer in: de woning en een standplaats. De woning gaat voor.
 MV.adresSoort = (d) => ({ '01': 'gebouw', '02': 'ligplaats', '03': 'standplaats' }[String(d.adresseerbaarobject_id || '').slice(4, 6)] || 'onbekend');
@@ -105,6 +106,8 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
     if (mis) throw new Error(mis + ' van ' + pts.length + ' metingen mislukt');
   });
   const plannen = (await bron('Plannen op dit adres', 'Ruimtelijke plannen, Kadaster', () => vraagPlan(X, Y, 'bestemmingsplangebied')) || []).filter(geldig);
+  // waar geen bestemmingsplan op de kaart staat, geldt vaak een beheersverordening of een ouder plan
+  const overig = (await bron('Andere plannen', 'Ruimtelijke plannen, Kadaster', () => vraagPlan(X, Y, 'besluitgebied_x,besluitvlak_x,plangebied_pcp')) || []).filter(geldig);
   const alle = [...kaartvl.values()], laag = (f) => f.id.split('.')[0], P = (f) => f.properties;
   const op = (p, l) => alle.filter((f) => laag(f).startsWith(l) && bevat(f.geometry, p));
   const jong = (a, b) => (P(b).datum || '').localeCompare(P(a).datum || '');
@@ -112,6 +115,10 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
   const bestemmingOp = (p) => { const e = op(p, 'enkelbestemming'); return e.find((f) => P(f).plangebied === planId) || e.sort(jong)[0] || null; };
   const inBouwvlak = (p) => op(p, 'bouwvlak').some((f) => P(f).plangebied === planId);
   if (!hoofd) opm.push('geenplankaart');
+  const soort = (re, l) => overig.filter((f) => laag(f).startsWith(l) && re.test(P(f).typeplan || '')), bijzaak = /paraplu|facet|parkeer|parkeren|archeolog|woonvorm|splits|kamer|standplaats|bodem|geur|datacenter|darkstore|herziening bouwverordening/i;
+  const beheer = soort(/beheersverordening/i, 'besluitgebied').sort(jong).sort((a, b) => bijzaak.test(P(a).naam) - bijzaak.test(P(b).naam)), ouder = soort(/bestemmingsplan/i, 'plangebied').sort((a, b) => bijzaak.test(P(a).naam) - bijzaak.test(P(b).naam));
+  const anders = hoofd ? null : beheer.find((f) => !bijzaak.test(P(f).naam)) || ouder.find((f) => !bijzaak.test(P(f).naam)) || null, vlakAnders = anders && soort(/beheersverordening/i, 'besluitvlak').map((f) => P(f).naam).filter((n) => n && !/^besluitvlak|^waarde|zone/i.test(n))[0];
+  const voorber = [...new Set(soort(/voorbereidingsbesluit/i, 'besluitgebied').map((f) => P(f).naam))];
 
   // waar ligt de straat? Eerst de weg met de naam uit het adres, anders de dichtstbijzijnde verkeersbestemming
   const [wegen, wegvlak] = await Promise.all([
@@ -149,21 +156,22 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
     if (z && z.bestemming === b && z.dubbel === d) z.tot = r1(t + 0.25); else zones.push({ bestemming: b, dubbel: d, van: r1(t - 0.25), tot: r1(t + 0.25) });
   }
   // openbaar gebied naast of achter het perceel (hoekwoning, achterpad)
-  const openbaar = { zij: null, achter: null };
+  const openbaar = { zij: null, achter: null, links: null, rechts: null };
   if (pr && ring && (hoofd || wegvlak)) {
     const isOpen = (p) => { if (wegvlak?.some((f) => bevat(f.geometry, p))) return true; const e = bestemmingOp(p); return e ? /^(verkeer|groen|openbaar)/i.test(P(e).naam) : null; };
     const kant = (richting, starts) => { let uit = false; for (const s of starts) { const t = tot(s, richting); if (t == null) continue; for (const m of [0.7, 2]) { const o = isOpen(plus(s, richting, t + m)); if (o) return true; if (o === null) uit = null; } } return uit; };
     const starts = [2, 4, 6].map((m) => plus(O, A, gevel + m)).filter(binnen);
-    if (starts.length) { const l = kant([-L[0], -L[1]], starts), r = kant(L, starts); openbaar.zij = l || r ? true : l === null || r === null ? null : false; openbaar.achter = kant(A, [starts[0]]); }
+    if (starts.length) { const l = kant([-L[0], -L[1]], starts), r = kant(L, starts); openbaar.links = l; openbaar.rechts = r; openbaar.zij = l || r ? true : l === null || r === null ? null : false; openbaar.achter = kant(A, [starts[0]]); }
   }
 
   // oppervlaktes
   const c0 = dot(C, A) + front + 1;
   let gebied = null, bijOpp = 0, gebiedRing = null;
   if (pr && ring) { // tellen op een raster: klopt ook als een gebouw over meer percelen loopt
-    gebiedRing = knip(pr, A, c0);
+    gebiedRing = knip(pr, A, c0); // bij een hoekwoning telt de strook langs de openbare weg niet mee; recht achter de woning altijd wel
+    const kl = dot(C, L) + li, kr = dot(C, L) + re; if (openbaar.links) gebiedRing = knip(gebiedRing, L, kl); if (openbaar.rechts) gebiedRing = knip(gebiedRing, [-L[0], -L[1]], -kr);
     const [x0, y0, x1, y1] = kader([pr]), stap = Math.max(0.2, Math.sqrt((x1 - x0) * (y1 - y0) / 90000)); let vrij = 0, vol = 0;
-    for (let x = x0 + stap / 2; x < x1; x += stap) for (let y = y0 + stap / 2; y < y1; y += stap) { const q = [x, y]; if (dot(q, A) < c0 || !bevat(perceel.geometry, q) || bevat(pand.geometry, q)) continue; vrij++; if (bijgeb.some((f) => bevat(f.geometry, q))) vol++; }
+    for (let x = x0 + stap / 2; x < x1; x += stap) for (let y = y0 + stap / 2; y < y1; y += stap) { const q = [x, y]; if (dot(q, A) < c0 || (openbaar.links && dot(q, L) < kl) || (openbaar.rechts && dot(q, L) > kr) || !bevat(perceel.geometry, q) || bevat(pand.geometry, q)) continue; vrij++; if (bijgeb.some((f) => bevat(f.geometry, q))) vol++; }
     gebied = Math.round(vrij * stap * stap); bijOpp = r1(vol * stap * stap);
   }
   const maxBij = gebied == null ? null : r1(MV.staffel(gebied));
@@ -189,9 +197,10 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
     gebruik: vbo ? P(vbo).gebruiksdoel || null : null, woonopp: vbo ? P(vbo).oppervlakte ?? null : null,
     perceel: perceel ? { nr: [P(perceel).kadastrale_gemeente_waarde, P(perceel).sectie, P(perceel).perceelnummer].join(' '), opp: P(perceel).kadastrale_grootte_waarde ?? null } : null,
     bijgebouwen: panden && pr ? { aantal: bijgeb.length, opp: bijOpp } : null, gebied, maxBij, over: maxBij == null ? null : r1(Math.max(0, maxBij - bijOpp)), maten, openbaar,
-    plan: hoofd ? { id: planId, naam: planVan(planId) ? P(planVan(planId)).naam : planId, datum: P(hoofd).datum, status: P(hoofd).dossierstatus, regels: planVan(planId) ? eersteHtml(P(planVan(planId)).verwijzingnaartekst) : '' } : null,
-    andere: plannen.filter((f) => P(f).identificatie !== planId).map((f) => ({ id: P(f).identificatie, naam: P(f).naam, datum: P(f).datum, regels: eersteHtml(P(f).verwijzingnaartekst) })),
-    bestemming: hoofd ? { naam: P(hoofd).naam, tekst: eersteHtml(P(hoofd).verwijzingnaartekst) } : null, dubbel: namen(/^dubbel/), maatvoering: uniek(hier.filter((f) => laag(f) === 'maatvoering').map((f) => String(P(f).maatvoering || P(f).naam || '').replace(/"/g, ''))).filter(Boolean),
+    plan: hoofd ? { id: planId, naam: planVan(planId) ? P(planVan(planId)).naam : planId, datum: P(hoofd).datum, status: P(hoofd).dossierstatus, soort: 'bestemmingsplan', kaart: true, regels: planVan(planId) ? eersteHtml(P(planVan(planId)).verwijzingnaartekst) : '' } : anders ? { id: P(anders).identificatie, naam: P(anders).naam, datum: P(anders).datum, status: P(anders).dossierstatus || P(anders).planstatus, soort: /beheer/i.test(P(anders).typeplan) ? 'beheersverordening' : 'ouder bestemmingsplan', kaart: false, regels: eersteHtml(P(anders).verwijzingnaartekst || P(anders).verwijzingnaarexternplan) } : null,
+    voorbereiding: voorber,
+    andere: [...plannen, ...beheer].filter((f) => P(f).identificatie !== (planId || (anders && P(anders).identificatie))).map((f) => ({ id: P(f).identificatie, naam: P(f).naam, datum: P(f).datum, regels: eersteHtml(P(f).verwijzingnaartekst) })),
+    bestemming: hoofd ? { naam: P(hoofd).naam, tekst: eersteHtml(P(hoofd).verwijzingnaartekst) } : vlakAnders ? { naam: vlakAnders, tekst: '' } : null, dubbel: namen(/^dubbel/), maatvoering: uniek(hier.filter((f) => laag(f) === 'maatvoering').map((f) => String(P(f).maatvoering || P(f).naam || '').replace(/"/g, ''))).filter(Boolean),
     aanduidingen: uniek([...namen(/^gebiedsaanduiding/), ...namen(/^(bouw|functie)aanduiding/)]), zones, bouwvlak: vlakBekend ? { binnen: n ? Math.round(100 * nIn / n) : null, achter: vlakDoor } : null,
     monument: mon == null ? null : mon.length || complex?.length ? (mon[0] || 'complex') : false, gezicht: gez == null ? null : gezicht ? P(gezicht).text || 'ja' : false, werelderfgoed: gez == null ? null : gez.some(isErf(/werelderfgoed/)),
     straatZeker, opm, bronnen
@@ -233,9 +242,10 @@ MV.beoordeel = (F, V) => {
     else if (plek !== 'achter') regel('let', 'Achter de woning', BS + 'art. 22.27 onder a', plek === 'zij' ? 'Aan de zijkant hangt het af van waar de openbare weg ligt.' : 'De plek op het perceel is nog niet bekend.');
     else regel(F.straatZeker ? 'ok' : 'let', 'Achter de woning', BS + 'art. 22.27 onder a', F.straatZeker ? 'Het plan ligt in het achtererfgebied: meer dan 1 meter achter de voorkant.' : 'We konden de straatkant niet zeker bepalen.');
     const o = F.openbaar || {};
-    const speling = F.maten?.achter != null && d ? r1(F.maten.achter - d) : null, achterVrij = o.achter === false || (o.achter && soort === 'uitbouw' && speling > 1);
-    if (plek !== 'voor') regel(o.zij === false && achterVrij ? 'ok' : 'let', 'Meer dan 1 meter van openbaar gebied', BS + 'art. 22.27 onder a', o.zij ? 'Naast het perceel ligt openbaar gebied, zoals bij een hoekwoning. Dan begint het achtererf op een andere plek.' : o.zij === false && o.achter && achterVrij ? `Achter het perceel ligt openbaar gebied. Er blijft ca. ${nl(speling)} meter over.` : o.achter ? 'Achter het perceel ligt openbaar gebied. Houd rekening met de afstand.' : o.zij === false && o.achter === false ? 'Naast en achter het perceel ligt geen weg of openbaar groen.' : 'Niet af te lezen uit de kaarten.');
-    if (!F.plan) regel('let', 'Bestemming achter de woning', 'Omgevingsplan', 'Het plan voor dit adres staat niet op de openbare kaart. Dat komt voor bij oudere plannen. We zoeken het met de hand op.');
+    const M = F.maten || {}, speling = M.achter != null && d ? r1(M.achter - d) : null, achterVrij = o.achter === false || (o.achter && soort === 'uitbouw' && speling > 1);
+    const naast = [o.links && M.links, o.rechts && M.rechts].filter((x) => x !== false && x != null), zijVrij = o.zij === false || (o.zij && soort === 'uitbouw' && o.links != null && o.rechts != null && naast.length > 0 && naast.every((x) => x > 1));
+    if (plek !== 'voor') regel(zijVrij && achterVrij ? 'ok' : 'let', 'Meer dan 1 meter van openbaar gebied', BS + 'art. 22.27 onder a', !zijVrij && o.zij ? 'Naast het perceel ligt openbaar gebied, zoals bij een hoekwoning. ' + (soort === 'uitbouw' && naast.length ? `Er zit ca. ${nl(Math.min(...naast))} meter tussen de woning en de grens. Precies nameten.` : 'Houd rekening met de afstand.') : zijVrij && achterVrij && (o.zij || o.achter) ? `Er ligt openbaar gebied ${o.zij && o.achter ? 'naast en achter' : o.zij ? 'naast' : 'achter'} het perceel. Recht achter de woning blijft er ca. ${nl(Math.min(...naast, ...(o.achter ? [speling] : [])))} meter tussen.` : o.achter ? 'Achter het perceel ligt openbaar gebied. Houd rekening met de afstand.' : o.zij === false && o.achter === false ? 'Naast en achter het perceel ligt geen weg of openbaar groen.' : 'Niet af te lezen uit de kaarten.');
+    if (!F.plan?.kaart) regel('let', 'Bestemming achter de woning', 'Omgevingsplan', F.plan ? `Hier geldt ${F.plan.soort === 'beheersverordening' ? 'de beheersverordening' : 'een ouder plan'}: ${F.plan.naam}. Daar hoort geen kaart bij die we automatisch kunnen lezen. We lezen de regels met de hand na.` : 'Het plan voor dit adres staat niet in het landelijke register. We vragen het na bij de gemeente.');
     else {
       const strook = F.zones.filter((z) => z.van < Math.max(d, 0.5)), vreemd = strook.filter((z) => !/^wonen|^woongebied|^erf/i.test(z.bestemming));
       if (!strook.length) regel('let', 'Bestemming achter de woning', 'Omgevingsplan', 'Direct achter de gevel ligt volgens de kaart geen eigen grond.');
@@ -254,7 +264,7 @@ MV.beoordeel = (F, V) => {
     if (m2 == null) return regel('let', 'Genoeg ruimte over', BS + 'art. 22.36 onder a', som + ' De grootte van je plan is nog niet bekend.');
     regel(m2 > e ? 'nee' : V.eerder === 'nee' && m2 <= e * 0.9 ? 'ok' : 'let', 'Genoeg ruimte over', BS + 'art. 22.36 onder a', som + ` ${naam}: ca. ${nl(m2)} m².` + (m2 <= e && V.eerder !== 'nee' ? ' Eerdere aanbouwen gaan hier nog af.' : m2 <= e && m2 > e * 0.9 ? ' Dat scheelt zo weinig dat we het precies moeten nameten.' : ''));
   };
-  const gewijzigd = () => regel('zelf', 'Gemeente heeft de regels niet aangepast', 'Omgevingsplan', 'Sinds 2024 mag een gemeente deze regels zelf wijzigen. Nakijken in het Omgevingsloket, bij Regels op de kaart.');
+  const gewijzigd = () => regel('zelf', 'Gemeente heeft de regels niet aangepast', 'Omgevingsplan', 'Sinds 2024 mag een gemeente deze regels zelf wijzigen. Nakijken in het Omgevingsloket, bij Regels op de kaart.' + (F.voorbereiding?.length ? ' Er geldt ook een voorbereidingsbesluit: ' + F.voorbereiding.join('; ') + '.' : ''));
   const bouwtechnisch = () => regel('eis', 'Technische bouweisen', 'Besluit bouwwerken leefomgeving (Bbl)', 'Ook zonder vergunning gelden de eisen voor constructie, brand en isolatie.');
 
   if (soort === 'uitbouw') {
