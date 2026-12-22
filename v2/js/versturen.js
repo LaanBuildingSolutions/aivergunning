@@ -19,7 +19,7 @@ MV.stuur = async (formulier, velden, check = null) => {
     }
     const vorm = (extra) => new URLSearchParams({ ...extra, ...gegevens, pakket });
     if (I.formulierUrl) {
-      const r = await opTijd(fetch(I.formulierUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ _subject: subject, _template: 'basic', _captcha: 'false', formulier, ...gegevens, pakket }) }), 20000);
+      const r = await opTijd(fetch(I.formulierUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ _subject: subject, _template: 'basic', _captcha: 'false', formulier, ...gegevens, pakket }) }), 45000);
       const uit = await r.json().catch(() => ({})); // deze dienst zegt ook 'ok' als er nog iets moet gebeuren, dus het antwoord telt
       if (r.ok && String(uit.success) === 'true') return 'ok'; console.warn('Formulierdienst:', uit.message || r.status); return 'mail';
     }

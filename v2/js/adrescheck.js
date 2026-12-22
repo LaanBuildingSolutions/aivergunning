@@ -220,9 +220,9 @@ MV.beoordeel = (F, V) => {
   const R = [], regel = (stand, titel, artikel, tekst) => R.push({ stand, titel, artikel, tekst }), soort = MV.soort(V.plan), plek = V.plek || 'weet', BS = 'Bruidsschat omgevingsplan, ';
   const mis = F.bronnen.filter((b) => !b.ok);
   regel(mis.length ? 'let' : 'ok', 'Alle bronnen bereikt', '', mis.length ? 'Niet gelukt: ' + mis.map((b) => b.wat.toLowerCase()).join(', ') + '.' : F.bronnen.length + ' bronnen gaven antwoord.');
-  if (/plaats/.test(F.soort)) regel('nee', 'Het is een woning', '', F.soort === 'ligplaats' ? 'Dit adres is een ligplaats. Voor woonboten gelden eigen regels, dus deze vrijstellingen gelden niet zomaar.' : 'Dit adres is een standplaats. Daarvoor gelden deze vrijstellingen niet.');
-  if (F.opm.includes('adrespunt') || !F.gebouw) regel('let', 'Gebouw gevonden', '', F.gebouw ? 'Het adrespunt ligt niet in het gebouw. Kijk na of het juiste gebouw is gekozen.' : 'Er staat geen gebouw op de plek van dit adres.');
-  if (/plaats/.test(F.soort)) { /* staat hierboven */ }
+  const plaats = /plaats/.test(F.soort); if (plaats) regel('nee', 'Het is een woning', '', F.soort === 'ligplaats' ? 'Dit adres is een ligplaats. Voor een woonboot gelden andere regels dan voor een huis: het omgevingsplan, de regels voor ligplaatsen en vaak ook die van de waterbeheerder. Dat zoeken we voor je uit.' : 'Dit adres is een standplaats. De vrijstellingen voor een huis gelden hier niet. We zoeken uit wat wel geldt.');
+  if (!plaats && (F.opm.includes('adrespunt') || !F.gebouw)) regel('let', 'Gebouw gevonden', '', F.gebouw ? 'Het adrespunt ligt niet in het gebouw. Kijk na of het juiste gebouw is gekozen.' : 'Er staat geen gebouw op de plek van dit adres.');
+  if (plaats) { /* staat hierboven */ }
   else if (!F.gebruik) regel('let', 'Het is een woning', '', 'Het gebruik van dit adres is niet gevonden.');
   else if (!/woon/.test(F.gebruik)) regel('nee', 'Het is een woning', '', 'In het register staat: ' + F.gebruik + '. De regels voor bouwen bij een woning gelden hier niet zomaar.');
   else if (F.gebruik !== 'woonfunctie') regel('let', 'Het is een woning', '', 'In het register staat: ' + F.gebruik.replace(/,/g, ' en ') + '. Nakijken voor welk deel de regels bij een woning gelden.');
@@ -267,7 +267,8 @@ MV.beoordeel = (F, V) => {
   const gewijzigd = () => regel('zelf', 'Gemeente heeft de regels niet aangepast', 'Omgevingsplan', 'Sinds 2024 mag een gemeente deze regels zelf wijzigen. Nakijken in het Omgevingsloket, bij Regels op de kaart.' + (F.voorbereiding?.length ? ' Er geldt ook een voorbereidingsbesluit: ' + F.voorbereiding.join('; ') + '.' : ''));
   const bouwtechnisch = () => regel('eis', 'Technische bouweisen', 'Besluit bouwwerken leefomgeving (Bbl)', 'Ook zonder vergunning gelden de eisen voor constructie, brand en isolatie.');
 
-  if (soort === 'uitbouw') {
+  if (plaats) { regel('zelf', 'Plan en ligplaatsregels', 'Omgevingsplan', (F.plan ? `Hier geldt ${F.plan.naam}${F.bestemming ? ', bestemming ' + F.bestemming.naam : ''}. ` : '') + 'Nalezen wat het plan en de gemeente voor deze plek toestaan.'); erfgoed('Omgevingsplan'); gewijzigd(); }
+  else if (soort === 'uitbouw') {
     const d = Number(V.diepte) || null, b = Number(V.breedte) || F.maten?.gevelbreedte || null, m2 = d && b ? r1(d * b) : null;
     bijbehorend(d || 4, m2);
     if (plek !== 'voor') {
