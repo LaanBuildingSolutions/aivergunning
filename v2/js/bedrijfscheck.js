@@ -58,7 +58,7 @@ B.gebruik = (F, z) => {
 // ---------- diensten ----------
 // wie: wij | specialist | jij. fase: 1 uitzoeken, 2 tekenen en onderbouwen, 3 aanvragen en melden
 B.FASEN = { 1: 'Eerst zeker weten', 2: 'Dan tekenen en onderbouwen', 3: 'Dan aanvragen en melden' };
-B.WIE = { wij: 'Doen wij', specialist: 'Met een specialist', jij: 'Vraag jij aan' };
+B.WIE = { wij: 'Doen wij', specialist: 'Met een specialist', jij: 'Regel jij' };
 B.DIENSTEN = {
   locatie: ['Geschikte panden zoeken', 'Een lijst met adressen waar je idee kans maakt.', 'wij', 1],
   plantoets: ['Omgevingsplan nalezen', 'De regels voor dit adres, naast je plan gelegd.', 'wij', 1],
