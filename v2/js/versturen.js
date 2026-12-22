@@ -1,4 +1,4 @@
-// Verstuurt aanvragen. Geeft 'ok' terug als het zeker is aangekomen, anders 'mail'.
+// Verstuurt aanvragen. Geeft 'ok' terug als het zeker is aangekomen, 'stil' als er geen antwoord kwam, anders 'mail'.
 // Elke aanvraag krijgt een nummer. Het onderwerp begint altijd hetzelfde, zodat het kantoor de mail herkent.
 (() => {
 const I = window.MV_INSTELLINGEN;
@@ -28,8 +28,9 @@ MV.stuur = async (formulier, velden, check = null) => {
       // Alleen Netlify vangt dit op; op een andere host zeggen we niet dat het gelukt is.
       return r.ok && /netlify/i.test(r.headers.get('server') || '') ? 'ok' : 'mail';
     }
-  } catch (e) { console.warn('Versturen mislukt:', e?.message || e); }
+  } catch (e) { console.warn('Versturen mislukt:', e?.message || e); if (e?.message === 'te laat') return 'stil'; }
   return 'mail';
 };
+MV.mailkop = (uit, nr) => uit === 'stil' ? `We weten niet zeker of dit is aangekomen. Je mag het gerust nog een keer versturen. Je nummer blijft ${nr}, dus dubbel komt niet voor.` : 'Versturen lukte niet.';
 MV.mailto = (velden) => 'mailto:' + I.email + '?subject=' + encodeURIComponent(MV.onderwerp('', velden)) + '&body=' + encodeURIComponent(MV.mailtekst(velden));
 })();
