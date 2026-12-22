@@ -7,10 +7,10 @@ const RD = 'http://www.opengis.net/def/crs/EPSG/0/28992', RDq = encodeURICompone
 const API = 'https://api.pdok.nl/', BAG = API + 'kadaster/bag/ogc/v2/collections/', BRK = API + 'kadaster/brk-kadastrale-kaart/ogc/v1/collections/perceel/items';
 const RCE = API + 'rce/beschermde-gebieden-cultuurhistorie/ogc/v1/collections/', RP = 'https://service.pdok.nl/kadaster/ruimtelijke-plannen/wms/v1_0?';
 const wacht = (ms) => new Promise((r) => setTimeout(r, ms));
-const haal = async (u) => { // bij een foutmelding 2 herkansingen, bij geen antwoord 1, elk hooguit 12 seconden
+const haal = async (u, tekst) => { // bij een foutmelding 2 herkansingen, bij geen antwoord 1, elk hooguit 12 seconden
   for (let poging = 0; ; poging++) {
     const c = new AbortController(), t = setTimeout(() => c.abort(), 12000);
-    try { const r = await MV.fetch(u, { signal: c.signal }); if (!r.ok) throw new Error('status ' + r.status); return await r.json(); }
+    try { const r = await MV.fetch(u, { signal: c.signal }); if (!r.ok) throw new Error('status ' + r.status); return tekst ? await r.text() : await r.json(); }
     catch (e) { if (poging >= (e.name === 'AbortError' ? 1 : 2)) throw e; await wacht(400 + 900 * poging); } finally { clearTimeout(t); }
   }
 };
@@ -96,18 +96,21 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
   onStap('Omgevingsplan lezen');
   const LAGEN = 'enkelbestemming,dubbelbestemming,bouwvlak', HIER = 'maatvoering,gebiedsaanduiding,bouwaanduiding,functieaanduiding'; // zones kunnen megabytes groot zijn: alleen vragen op de plek zelf
   const vraagPlan = async (x, y, layers) => (await haal(RP + new URLSearchParams({ service: 'WMS', version: '1.3.0', request: 'GetFeatureInfo', layers, query_layers: layers, styles: '', crs: 'EPSG:28992', bbox: `${x - 0.5},${y - 0.5},${x + 0.5},${y + 0.5}`, width: '3', height: '3', i: '1', j: '1', info_format: 'application/json', feature_count: '50' }))).features || [];
+  // zonder vormen, als tekst: grote plannen en zones zijn als kaart megabytes groot en dan geeft de dienst een foutmelding
+  const vraagHier = async (x, y, layers) => { const t = await haal(RP + new URLSearchParams({ service: 'WMS', version: '1.3.0', request: 'GetFeatureInfo', layers, query_layers: layers, styles: '', crs: 'EPSG:28992', bbox: `${x - 0.5},${y - 0.5},${x + 0.5},${y + 0.5}`, width: '3', height: '3', i: '1', j: '1', info_format: 'text/plain', feature_count: '50' }), true), uit = []; let laagnaam = '';
+    if (!/GetFeatureInfo|no results|^\s*$/i.test(t)) throw new Error('onleesbaar antwoord'); for (const r of t.split(/\r?\n/)) { let m; if ((m = /^\s*Layer '(.*)'/.exec(r))) laagnaam = m[1]; else if ((m = /^\s*Feature (\S+):/.exec(r))) uit.push({ id: laagnaam + '.' + m[1], hier: true, geometry: null, properties: {} }); else if (uit.length && (m = /^\s+(\w+) = '(.*)'\s*$/.exec(r))) uit.at(-1).properties[m[1]] = m[2]; } return uit; };
   const geldig = (f) => f.properties.historisch !== '1' && !/ontwerp|voorontwerp|concept/i.test(f.properties.planstatus || '') && !/vernietigd|niet in werking|ingetrokken/i.test(f.properties.dossierstatus || '');
   const pts = []; for (let dx = -18; dx <= 18; dx += 6) for (let dy = -18; dy <= 18; dy += 6) pts.push([X + dx, Y + dy]);
   for (let k = 0; k < 8; k++) pts.push([X + 28 * Math.cos(k * Math.PI / 4), Y + 28 * Math.sin(k * Math.PI / 4)]);
   const kaartvl = new Map(); let planUit = false; // valt de eerste ronde helemaal uit, dan niet minutenlang blijven proberen
   await bron('Omgevingsplan (kaart)', 'Ruimtelijke plannen, Kadaster', async () => {
-    let mis = 0; const vragen = [...(C === punt ? [punt] : [punt, C]).map((p) => [p, HIER]), ...pts.map((p) => [p, LAGEN])];
-    for (let i = 0; i < vragen.length && !planUit; i += 14) { (await Promise.all(vragen.slice(i, i + 14).map(([p, l]) => vraagPlan(p[0], p[1], l).catch(() => { mis++; return []; })))).flat().forEach((f) => { if (geldig(f)) kaartvl.set(f.id, f); }); planUit = mis === i + 14; }
+    let mis = 0; const vragen = [() => vraagHier(C[0], C[1], HIER), ...pts.map((p) => () => vraagPlan(p[0], p[1], LAGEN))];
+    for (let i = 0; i < vragen.length && !planUit; i += 14) { (await Promise.all(vragen.slice(i, i + 14).map((vraag) => vraag().catch(() => { mis++; return []; })))).flat().forEach((f) => { if (geldig(f)) kaartvl.set(f.id, f); }); planUit = mis === i + 14; }
     if (mis) throw new Error(mis + ' van ' + vragen.length + ' metingen mislukt');
   });
-  const plannen = (await bron('Plannen op dit adres', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagPlan(X, Y, 'bestemmingsplangebied'); }) || []).filter(geldig);
+  const plannen = (await bron('Plannen op dit adres', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagHier(X, Y, 'bestemmingsplangebied'); }) || []).filter(geldig);
   // waar geen bestemmingsplan op de kaart staat, geldt vaak een beheersverordening of een ouder plan
-  const overig = (await bron('Andere plannen', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagPlan(X, Y, 'besluitgebied_x,besluitvlak_x,plangebied_pcp'); }) || []).filter(geldig);
+  const overig = (await bron('Andere plannen', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagHier(X, Y, 'besluitgebied_x,besluitvlak_x,plangebied_pcp'); }) || []).filter(geldig);
   const alle = [...kaartvl.values()], laag = (f) => f.id.split('.')[0], P = (f) => f.properties;
   const op = (p, l) => alle.filter((f) => laag(f).startsWith(l) && bevat(f.geometry, p));
   const jong = (a, b) => (P(b).datum || '').localeCompare(P(a).datum || '');
@@ -118,7 +121,7 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
   const soort = (re, l) => overig.filter((f) => laag(f).startsWith(l) && re.test(P(f).typeplan || '')), bijzaak = /paraplu|facet|parkeer|parkeren|archeolog|woonvorm|splits|kamer|standplaats|bodem|geur|datacenter|darkstore|herziening bouwverordening/i;
   const beheer = soort(/beheersverordening/i, 'besluitgebied').sort(jong).sort((a, b) => bijzaak.test(P(a).naam) - bijzaak.test(P(b).naam)), ouder = soort(/bestemmingsplan/i, 'plangebied').sort((a, b) => bijzaak.test(P(a).naam) - bijzaak.test(P(b).naam));
   const anders = hoofd ? null : beheer.find((f) => !bijzaak.test(P(f).naam)) || ouder.find((f) => !bijzaak.test(P(f).naam)) || null, vlakAnders = anders && soort(/beheersverordening/i, 'besluitvlak').map((f) => P(f).naam).filter((n) => n && !/^besluitvlak|^waarde|zone/i.test(n))[0];
-  const voorber = [...new Set(soort(/voorbereidingsbesluit/i, 'besluitgebied').map((f) => P(f).naam))];
+  const voorber = [...new Set(soort(/voorbereidingsbesluit/i, 'besluitgebied').map((f) => P(f).naam))].filter((n) => !/datacent/i.test(n)); // het landelijke besluit over datacenters ligt overal en raakt onze plannen niet
 
   // waar ligt de straat? Eerst de weg met de naam uit het adres, anders de dichtstbijzijnde verkeersbestemming
   const [wegen, wegvlak] = await Promise.all([
@@ -188,7 +191,7 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
   const gez = await bron('Beschermd gezicht', 'Rijksdienst voor het Cultureel Erfgoed', async () => ((await haal(`${RCE}rce_inspire_polygons/items?f=json&limit=100&${vak(rond(1))}`)).features || []).filter((f) => bevat(f.geometry, punt)));
   const gezicht = gez && gez.find(isErf(/gezicht/)), complex = gez && gez.filter(isErf(/rijksmonument/));
 
-  const uniek = (a) => [...new Set(a)], hier = alle.filter((f) => bevat(f.geometry, C));
+  const uniek = (a) => [...new Set(a)], hier = alle.filter((f) => f.hier || bevat(f.geometry, C));
   const namen = (re) => uniek(hier.filter((f) => re.test(laag(f))).map((f) => P(f).naam));
   const planVan = (id) => plannen.find((f) => P(f).identificatie === id), eersteHtml = (s) => (s || '').split(',').map((u) => u.trim()).find((u) => /^https:/.test(u) && /r_.*\.html|Index|b_/i.test(u)) || (s || '').split(',')[0] || '';
   const F = {
