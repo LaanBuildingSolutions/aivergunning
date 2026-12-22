@@ -1,17 +1,17 @@
-// Adrescheck v0.4.1: haalt feiten over een adres op en legt een plan langs de landelijke regels.
+// Adrescheck v0.5: haalt feiten over een adres op en legt een plan langs de landelijke regels.
 // Alleen openbare bronnen (PDOK), geen sleutel nodig. Regel nummer 1: liever 'nog uitzoeken' dan onterecht groen.
 (() => {
 const MV = window.MV = window.MV || {};
-MV.checkVersie = '0.4.1';
+MV.checkVersie = '0.5';
 const RD = 'http://www.opengis.net/def/crs/EPSG/0/28992', RDq = encodeURIComponent(RD);
 const API = 'https://api.pdok.nl/', BAG = API + 'kadaster/bag/ogc/v2/collections/', BRK = API + 'kadaster/brk-kadastrale-kaart/ogc/v1/collections/perceel/items';
 const RCE = API + 'rce/beschermde-gebieden-cultuurhistorie/ogc/v1/collections/', RP = 'https://service.pdok.nl/kadaster/ruimtelijke-plannen/wms/v1_0?';
 const wacht = (ms) => new Promise((r) => setTimeout(r, ms));
-const haal = async (u) => { // 1 herkansing, elk hooguit 12 seconden
+const haal = async (u) => { // bij een foutmelding 2 herkansingen, bij geen antwoord 1, elk hooguit 12 seconden
   for (let poging = 0; ; poging++) {
     const c = new AbortController(), t = setTimeout(() => c.abort(), 12000);
     try { const r = await MV.fetch(u, { signal: c.signal }); if (!r.ok) throw new Error('status ' + r.status); return await r.json(); }
-    catch (e) { if (poging) throw e; await wacht(400); } finally { clearTimeout(t); }
+    catch (e) { if (poging >= (e.name === 'AbortError' ? 1 : 2)) throw e; await wacht(400 + 900 * poging); } finally { clearTimeout(t); }
   }
 };
 MV.fetch = (...a) => fetch(...a);
@@ -94,16 +94,16 @@ MV.check = async (doc, vraag = {}, onStap = () => {}) => {
 
   // plankaart: op een raster van punten vragen welke vlakken er liggen
   onStap('Omgevingsplan lezen');
-  const LAGEN = 'enkelbestemming,dubbelbestemming,bouwvlak,maatvoering,gebiedsaanduiding,bouwaanduiding,functieaanduiding';
+  const LAGEN = 'enkelbestemming,dubbelbestemming,bouwvlak', HIER = 'maatvoering,gebiedsaanduiding,bouwaanduiding,functieaanduiding'; // zones kunnen megabytes groot zijn: alleen vragen op de plek zelf
   const vraagPlan = async (x, y, layers) => (await haal(RP + new URLSearchParams({ service: 'WMS', version: '1.3.0', request: 'GetFeatureInfo', layers, query_layers: layers, styles: '', crs: 'EPSG:28992', bbox: `${x - 0.5},${y - 0.5},${x + 0.5},${y + 0.5}`, width: '3', height: '3', i: '1', j: '1', info_format: 'application/json', feature_count: '50' }))).features || [];
   const geldig = (f) => f.properties.historisch !== '1' && !/ontwerp|voorontwerp|concept/i.test(f.properties.planstatus || '') && !/vernietigd|niet in werking|ingetrokken/i.test(f.properties.dossierstatus || '');
   const pts = []; for (let dx = -18; dx <= 18; dx += 6) for (let dy = -18; dy <= 18; dy += 6) pts.push([X + dx, Y + dy]);
   for (let k = 0; k < 8; k++) pts.push([X + 28 * Math.cos(k * Math.PI / 4), Y + 28 * Math.sin(k * Math.PI / 4)]);
   const kaartvl = new Map(); let planUit = false; // valt de eerste ronde helemaal uit, dan niet minutenlang blijven proberen
   await bron('Omgevingsplan (kaart)', 'Ruimtelijke plannen, Kadaster', async () => {
-    let mis = 0;
-    for (let i = 0; i < pts.length && !planUit; i += 14) { (await Promise.all(pts.slice(i, i + 14).map((p) => vraagPlan(p[0], p[1], LAGEN).catch(() => { mis++; return []; })))).flat().forEach((f) => { if (geldig(f)) kaartvl.set(f.id, f); }); planUit = mis === i + 14; }
-    if (mis) throw new Error(mis + ' van ' + pts.length + ' metingen mislukt');
+    let mis = 0; const vragen = [...(C === punt ? [punt] : [punt, C]).map((p) => [p, HIER]), ...pts.map((p) => [p, LAGEN])];
+    for (let i = 0; i < vragen.length && !planUit; i += 14) { (await Promise.all(vragen.slice(i, i + 14).map(([p, l]) => vraagPlan(p[0], p[1], l).catch(() => { mis++; return []; })))).flat().forEach((f) => { if (geldig(f)) kaartvl.set(f.id, f); }); planUit = mis === i + 14; }
+    if (mis) throw new Error(mis + ' van ' + vragen.length + ' metingen mislukt');
   });
   const plannen = (await bron('Plannen op dit adres', 'Ruimtelijke plannen, Kadaster', () => { if (planUit) throw new Error('niet bereikbaar'); return vraagPlan(X, Y, 'bestemmingsplangebied'); }) || []).filter(geldig);
   // waar geen bestemmingsplan op de kaart staat, geldt vaak een beheersverordening of een ouder plan
